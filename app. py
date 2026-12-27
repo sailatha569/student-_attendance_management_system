@@ -1,0 +1,168 @@
+
+from flask import Flask, request, redirect, render_template_string
+import sqlite3
+
+app = Flask(__name__)
+DB = "attendance.db"
+
+def connect_db():
+    return sqlite3.connect(DB)
+
+def setup_db():
+    con = connect_db()
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS students (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            roll TEXT UNIQUE NOT NULL
+        )
+    """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS attendance (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id INTEGER,
+            date TEXT,
+            status TEXT,
+            UNIQUE(student_id, date)
+        )
+    """)
+    con.commit()
+    con.close()
+
+setup_db()
+
+PAGE = """
+<!DOCTYPE html>
+<html>
+<head>
+<title>College Attendance System</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body { font-family: Arial; background:#f1f5f9; margin:0; padding:20px; }
+.container { max-width:700px; margin:auto; }
+.card { background:white; padding:18px; margin:15px 0;
+border-radius:12px; box-shadow:0 2px 8px #ddd; }
+input, select, button {
+padding:11px; margin:5px 0; width:100%; box-sizing:border-box;
+border:1px solid #ccc; border-radius:7px;
+}
+button { background:#2563eb; color:white; border:0; }
+table { width:100%; border-collapse:collapse; }
+td, th { padding:9px; border-bottom:1px solid #ddd; text-align:left; }
+h1 { color:#1e3a8a; }
+</style>
+</head>
+<body>
+<div class="container">
+<h1>College Attendance System</h1>
+
+<div class="card">
+<h2>Add Student</h2>
+<form action="/add" method="POST">
+<input name="name" placeholder="Student Name" required>
+<input name="roll" placeholder="Roll Number" required>
+<button>Add Student</button>
+</form>
+</div>
+
+<div class="card">
+<h2>Mark Attendance</h2>
+<form action="/mark" method="POST">
+<select name="student_id" required>
+{% for s in students %}
+<option value="{{s[0]}}">{{s[1]}} - {{s[2]}}</option>
+{% endfor %}
+</select>
+<input type="date" name="date" required>
+<select name="status">
+<option>Present</option>
+<option>Absent</option>
+</select>
+<button>Save Attendance</button>
+</form>
+</div>
+
+<div class="card">
+<h2>Student Attendance Report</h2>
+<table>
+<tr><th>Name</th><th>Roll</th><th>Present</th><th>Total</th><th>%</th></tr>
+{% for r in report %}
+<tr>
+<td>{{r[0]}}</td><td>{{r[1]}}</td>
+<td>{{r[2]}}</td><td>{{r[3]}}</td><td>{{r[4]}}%</td>
+</tr>
+{% endfor %}
+</table>
+</div>
+</div>
+</body>
+</html>
+"""
+
+@app.route("/")
+def home():
+    con = connect_db()
+    students = con.execute(
+        "SELECT id, name, roll FROM students ORDER BY name"
+    ).fetchall()
+
+    report = con.execute("""
+        SELECT s.name, s.roll,
+        SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END),
+        COUNT(a.id)
+        FROM students s
+        LEFT JOIN attendance a ON s.id=a.student_id
+        GROUP BY s.id
+    """).fetchall()
+
+    report = [
+        (r[0], r[1], r[2] or 0, r[3],
+         round((r[2] or 0) * 100 / r[3], 1) if r[3] else 0)
+        for r in report
+    ]
+
+    con.close()
+    return render_template_string(PAGE, students=students, report=report)
+
+@app.route("/add", methods=["POST"])
+def add_student():
+    name = request.form["name"].strip()
+    roll = request.form["roll"].strip()
+
+    if name and roll:
+        con = connect_db()
+        try:
+            con.execute(
+                "INSERT INTO students(name, roll) VALUES (?, ?)",
+                (name, roll)
+            )
+            con.commit()
+        except sqlite3.IntegrityError:
+            pass
+        con.close()
+
+    return redirect("/")
+
+@app.route("/mark", methods=["POST"])
+def mark_attendance():
+    student_id = request.form["student_id"]
+    date = request.form["date"]
+    status = request.form["status"]
+
+    if status not in ["Present", "Absent"]:
+        return redirect("/")
+
+    con = connect_db()
+    con.execute("""
+        INSERT INTO attendance(student_id, date, status)
+        VALUES (?, ?, ?)
+        ON CONFLICT(student_id, date)
+        DO UPDATE SET status=excluded.status
+    """, (student_id, date, status))
+    con.commit()
+    con.close()
+
+    return redirect("/")
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=True)
